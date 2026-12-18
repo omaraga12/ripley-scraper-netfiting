@@ -5,7 +5,7 @@
   "description": "Scrapes product catalog pages from Ripley Perú using Playwright and __NEXT_DATA__",
   "version": "1.0",
   "buildTag": "latest",
-  "environmentVariables": [],
+  "environmentVariables": {},
   "dockerfile": "./Dockerfile",
   "input": "./input_schema.json"
 }
