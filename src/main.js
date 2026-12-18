@@ -1,9 +1,12 @@
 import { Actor } from 'apify';
-import { PlaywrightCrawler, RequestQueue } from 'crawlee';
+import { chromium } from 'playwright-extra';
+import StealthPlugin from 'puppeteer-extra-plugin-stealth';
+
+chromium.use(StealthPlugin());
 
 await Actor.init();
 
-const input    = await Actor.getInput() ?? {};
+const input     = await Actor.getInput() ?? {};
 const startUrls = (input.startUrls ?? []).map((u) => (typeof u === 'string' ? u : u.url));
 const maxItems  = Number(input.maxItems ?? 300);
 
@@ -12,18 +15,14 @@ if (!startUrls.length) {
   await Actor.exit({ exitCode: 1 });
 }
 
-const dataset  = await Actor.openDataset();
-let   collected = 0;
+const dataset = await Actor.openDataset();
+let collected  = 0;
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
+// ── Helpers ───────────────────────────────────────────────────────────────────
 
 function findProducts(obj, depth = 0) {
-  if (depth > 6 || !obj || typeof obj !== 'object') return null;
-  if (Array.isArray(obj)) return null;
-
-  // Direct hit: object has a "products" array with at least one item
+  if (depth > 6 || !obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
   if (Array.isArray(obj.products) && obj.products.length > 0) return obj;
-
   for (const val of Object.values(obj)) {
     const found = findProducts(val, depth + 1);
     if (found) return found;
@@ -31,97 +30,94 @@ function findProducts(obj, depth = 0) {
   return null;
 }
 
-function extractTotal(node) {
-  return (
-    node.total        ??
-    node.totalResults ??
-    node.count        ??
-    node.products?.length ??
-    0
-  );
-}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ── Crawler ───────────────────────────────────────────────────────────────────
+// ── Browser ───────────────────────────────────────────────────────────────────
 
-const crawler = new PlaywrightCrawler({
-  launchContext: {
-    launchOptions: { headless: true },
+const browser = await chromium.launch({
+  headless: true,
+  executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+  args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+});
+
+const context = await browser.newContext({
+  userAgent:  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  locale:     'es-PE',
+  timezoneId: 'America/Lima',
+  viewport:   { width: 1920, height: 1080 },
+  extraHTTPHeaders: {
+    'Accept-Language': 'es-PE,es;q=0.9,en;q=0.8',
   },
+});
 
-  // Mimic a real browser so Cloudflare lets us through
-  browserPoolOptions: {
-    useFingerprints: true,
-  },
+// ── Scrape one page URL ───────────────────────────────────────────────────────
 
-  maxConcurrency: 1, // sequential to avoid rate-limit
-  navigationTimeoutSecs: 60,
+async function scrapePage(url) {
+  const page = await context.newPage();
+  try {
+    console.log(`  → ${url}`);
+    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 
-  async requestHandler({ request, page, log }) {
-    const url = request.url;
-    log.info(`Scraping: ${url}`);
+    if (!response || response.status() === 403) {
+      console.error(`  ✗ Blocked (${response?.status()}) at ${url}`);
+      return null;
+    }
 
-    // Wait for Next.js data to be injected
     await page.waitForSelector('#__NEXT_DATA__', { timeout: 30_000 });
 
     const nextData = await page.evaluate(() => {
-      try {
-        return JSON.parse(document.getElementById('__NEXT_DATA__').textContent);
-      } catch {
-        return null;
-      }
+      try { return JSON.parse(document.getElementById('__NEXT_DATA__').textContent); }
+      catch { return null; }
     });
 
     if (!nextData) {
-      log.error(`__NEXT_DATA__ not found or invalid JSON at ${url}`);
-      return;
+      console.error(`  ✗ __NEXT_DATA__ not found at ${url}`);
+      return null;
     }
 
     const pageProps = nextData?.props?.pageProps ?? {};
     const node      = findProducts(pageProps);
 
     if (!node) {
-      // Log available keys to help diagnose structure changes
-      log.warning(`No products array found. pageProps keys: ${Object.keys(pageProps).join(', ')}`);
-      return;
+      console.warn(`  ✗ No products found. pageProps keys: ${Object.keys(pageProps).join(', ')}`);
+      return null;
     }
 
-    const products    = node.products;
-    const total       = extractTotal(node);
-    const perPage     = products.length || 48;
-    const currentPage = Number(new URL(url).searchParams.get('page') ?? 1);
+    return { products: node.products, total: node.total ?? node.totalResults ?? node.products.length };
+  } finally {
+    await page.close();
+  }
+}
 
-    log.info(`Page ${currentPage}: ${products.length} products (total reported: ${total})`);
+// ── Main loop ─────────────────────────────────────────────────────────────────
 
-    // Push products
+for (const startUrl of startUrls) {
+  let currentPage = 1;
+  let totalPages  = 1;
+
+  while (currentPage <= totalPages && collected < maxItems) {
+    const url    = currentPage === 1 ? startUrl : `${startUrl.split('?')[0]}?page=${currentPage}`;
+    const result = await scrapePage(url);
+
+    if (!result) break;
+
+    const { products, total } = result;
+    const perPage = products.length || 48;
+    totalPages    = Math.ceil(total / perPage);
+
+    console.log(`  Page ${currentPage}/${totalPages}: ${products.length} products (total: ${total})`);
+
     for (const p of products) {
       if (collected >= maxItems) break;
       await dataset.pushData(p);
       collected++;
     }
 
-    if (collected >= maxItems) {
-      log.info(`Reached maxItems (${maxItems}), stopping`);
-      return;
-    }
+    currentPage++;
+    if (currentPage <= totalPages && collected < maxItems) await sleep(1500);
+  }
+}
 
-    // Enqueue next page if there are more products
-    const totalPages = Math.ceil(total / perPage);
-    if (currentPage < totalPages) {
-      const base   = url.split('?')[0];
-      const params = new URL(url).searchParams;
-      params.set('page', String(currentPage + 1));
-      const nextUrl = `${base}?${params}`;
-      log.info(`Enqueueing page ${currentPage + 1}: ${nextUrl}`);
-      await crawler.addRequests([{ url: nextUrl, uniqueKey: nextUrl }]);
-    }
-  },
-
-  failedRequestHandler({ request, log, error }) {
-    log.error(`Failed: ${request.url} — ${error.message}`);
-  },
-});
-
-await crawler.run(startUrls.map((url) => ({ url })));
-
+await browser.close();
 console.log(`Done — ${collected} products saved`);
 await Actor.exit();
