@@ -1,0 +1,11 @@
+{
+  "actorSpecification": 1,
+  "name": "ripley-scraper-netfiting",
+  "title": "Ripley PE Scraper — Netfiting",
+  "description": "Scrapes product catalog pages from Ripley Perú using Playwright and __NEXT_DATA__",
+  "version": "1.0",
+  "buildTag": "latest",
+  "environmentVariables": [],
+  "dockerfile": "./Dockerfile",
+  "input": "./input_schema.json"
+}

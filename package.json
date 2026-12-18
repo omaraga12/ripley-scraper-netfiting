@@ -1,0 +1,15 @@
+{
+  "name": "ripley-scraper-netfiting",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Scrapes Ripley PE category pages via __NEXT_DATA__ using Playwright",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "node src/main.js"
+  },
+  "dependencies": {
+    "apify": "^3.0.0",
+    "crawlee": "^3.0.0",
+    "playwright": "^1.40.0"
+  }
+}

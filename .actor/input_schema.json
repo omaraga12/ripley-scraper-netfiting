@@ -1,0 +1,23 @@
+{
+  "title": "Ripley Scraper Input",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "startUrls": {
+      "title": "Start URLs",
+      "type": "array",
+      "description": "Ripley category page URLs to scrape",
+      "editor": "requestListSources",
+      "default": [{ "url": "https://simple.ripley.com.pe/hombre/ropa-hombre/jeans" }]
+    },
+    "maxItems": {
+      "title": "Max items per category",
+      "type": "integer",
+      "description": "Maximum number of products to collect per URL",
+      "default": 300,
+      "minimum": 1,
+      "maximum": 2000
+    }
+  },
+  "required": ["startUrls"]
+}
