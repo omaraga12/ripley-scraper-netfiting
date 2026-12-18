@@ -34,10 +34,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ── Browser ───────────────────────────────────────────────────────────────────
 
+// Apify residential proxy — bypasses Cloudflare IP blocks
+const proxyConfiguration = await Actor.createProxyConfiguration({
+  groups: ['RESIDENTIAL'],
+}).catch(() => null); // null if no proxy credits
+
+const proxyUrl = proxyConfiguration ? await proxyConfiguration.newUrl() : null;
+if (proxyUrl) {
+  console.log('Using Apify residential proxy');
+} else {
+  console.warn('No proxy configured — may be blocked by Cloudflare');
+}
+
 const browser = await chromium.launch({
   headless: true,
   executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
   args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+  proxy: proxyUrl ? { server: proxyUrl } : undefined,
 });
 
 const context = await browser.newContext({
